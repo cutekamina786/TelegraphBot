@@ -13,8 +13,8 @@ mime_extensions = {
     "video/mp4": "mp4",
 }
 
-# telegra.ph disabled new media uploads, so files are uploaded to Catbox first
-# (telegra.ph is still tried afterwards, in case it works again).
+# telegra.ph disabled new media uploads, so files go to Catbox first, then (if a host refuses the
+# upload, e.g. "Invalid uploader") Litterbox / Uguu (temporary links) and finally telegra.ph.
 # Optional env vars:
 #   MAX_FILE_SIZE_MB  - max accepted file size (default 20)
 #   CATBOX_USERHASH   - your catbox.moe account hash (optional, links the uploads to your account)
@@ -113,30 +113,67 @@ class UploadError(Exception):
     pass
 
 
-def _upload_catbox(file):
-    data = {"reqtype": "fileupload"}
-    userhash = os.environ.get("CATBOX_USERHASH")
-    if userhash:
-        data["userhash"] = userhash
+CATBOX_URL = "https://catbox.moe/user/api.php"
+LITTERBOX_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
+UGUU_URL = "https://uguu.se/upload"
+TELEGRAPH_URL = "https://telegra.ph/upload"
+
+
+def _post_file(url, file, field, data=None, headers=None, timeout=120):
     with open(file, "rb") as f:
-        r = requests.post(
-            "https://catbox.moe/user/api.php",
-            data=data,
-            files={"fileToUpload": (os.path.basename(file), f)},
-            headers=HEADERS,
-            timeout=120,
+        return requests.post(
+            url,
+            data=data or {},
+            files={field: (os.path.basename(file), f)},
+            headers=headers,
+            timeout=timeout,
         )
+
+
+def _upload_catbox(file):
+    userhash = os.environ.get("CATBOX_USERHASH", "")
+    # Catbox answers "Invalid uploader" to some requests -> try two request styles before giving up
+    attempts = (
+        ({"reqtype": "fileupload", "userhash": userhash}, None),  # default requests User-Agent
+        ({"reqtype": "fileupload", **({"userhash": userhash} if userhash else {})}, HEADERS),
+    )
+    last = ""
+    for data, headers in attempts:
+        r = _post_file(CATBOX_URL, file, "fileToUpload", data, headers)
+        text = r.text.strip()
+        if r.status_code == 200 and text.startswith("http"):
+            return text
+        last = text[:150] or str(r.status_code)
+    raise UploadError(f"catbox: {last}")
+
+
+def _upload_litterbox(file):
+    r = _post_file(LITTERBOX_URL, file, "fileToUpload", {"reqtype": "fileupload", "time": "72h"}, HEADERS)
     text = r.text.strip()
     if r.status_code == 200 and text.startswith("http"):
-        return text
-    raise UploadError(f"catbox: {text[:150] or r.status_code}")
+        return text + "\n\n⏳ Link valid for 72 hours."
+    raise UploadError(f"litterbox: {text[:150] or r.status_code}")
+
+
+def _upload_uguu(file):
+    r = _post_file(UGUU_URL, file, "files[]", {"output": "json"}, HEADERS)
+    try:
+        response = r.json()
+        url = response["files"][0]["url"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        text = r.text.strip()
+        if r.status_code == 200 and text.startswith("http"):
+            url = text.splitlines()[0]
+        else:
+            raise UploadError(f"uguu: {text[:150] or r.status_code}")
+    return url + "\n\n⏳ Link valid for 3 hours."
 
 
 def _upload_telegraph(file):
     content_type = mimetypes.guess_type(file)[0] or "application/octet-stream"
     with open(file, "rb") as f:
         r = requests.post(
-            "https://telegra.ph/upload",
+            TELEGRAPH_URL,
             files={"files": (os.path.basename(file), f, content_type)},
             headers=HEADERS,
             timeout=60,
@@ -145,21 +182,25 @@ def _upload_telegraph(file):
         response = r.json()
     except ValueError:
         raise UploadError(f"telegra.ph: {r.status_code}")
-    if isinstance(response, list):
-        error = response[0].get('error') if response else "empty response"
-    else:
-        error = response.get('error')
-    if error:
-        raise UploadError(f"telegra.ph: {error}")
-    return "https://telegra.ph" + response[0].get("src")
+    # telegra.ph answers with a list, a dict, or (when uploads are disabled) a plain JSON string
+    item = response[0] if isinstance(response, list) and response else response
+    if not isinstance(item, dict):
+        raise UploadError(f"telegra.ph: {str(item)[:150]}")
+    if item.get("error") or not item.get("src"):
+        raise UploadError(f"telegra.ph: {item.get('error') or 'no file returned'}")
+    return "https://telegra.ph" + item["src"]
+
+
+UPLOAD_HOSTS = (_upload_catbox, _upload_litterbox, _upload_uguu, _upload_telegraph)
 
 
 def _upload_sync(file):
     errors = []
-    for service in (_upload_catbox, _upload_telegraph):
+    for service in UPLOAD_HOSTS:
         try:
             return service(file)
         except Exception as e:
+            print(f"Upload via {service.__name__} failed : {e}")
             errors.append(str(e))
     return "Upload failed : " + " | ".join(errors)
 
