@@ -15,11 +15,9 @@ if ENVIRONMENT:
     except ValueError:
         raise Exception("Your OWNER_ID is not a valid integer.")
     DATABASE_URL = os.environ.get('DATABASE_URL', None)
-    DATABASE_URL = DATABASE_URL.replace("postgres", "postgresql")  # Sqlalchemy dropped support for "postgres" name.
-    # https://stackoverflow.com/questions/62688256/sqlalchemy-exc-nosuchmoduleerror-cant-load-plugin-sqlalchemy-dialectspostgre
-    MUST_JOIN = os.environ.get('MUST_JOIN', None)
-    if MUST_JOIN.startswith("@"):
-        MUST_JOIN = MUST_JOIN.replace("@", "")
+    if not DATABASE_URL:
+        raise Exception("DATABASE_URL is missing.")
+    MUST_JOIN = os.environ.get('MUST_JOIN', None)  # Optional
 else:
     # Fill the Values
     API_ID = 22518279
@@ -28,3 +26,18 @@ else:
     DATABASE_URL = "postgresql://sobiya_user:gg5TOj5bev6HgphHWvtSGzozTba96bWJ@dpg-dcalea7lk1mc73an0ea0-a/sobiya"
     MUST_JOIN = "teamnawaab"
     OWNER_ID = 8909902924
+
+
+# Sqlalchemy dropped support for the "postgres://" name (only the scheme prefix has to change).
+# https://stackoverflow.com/questions/62688256/sqlalchemy-exc-nosuchmoduleerror-cant-load-plugin-sqlalchemy-dialectspostgre
+# NOTE: a blind .replace("postgres", "postgresql") turns "postgresql://" into "postgresqlql://" and breaks the bot.
+if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"):]
+
+# MUST_JOIN is optional: None / empty -> disabled. "@username" -> "username". "-100123..." -> int chat id
+if MUST_JOIN is not None:
+    MUST_JOIN = str(MUST_JOIN).strip().lstrip("@")
+    if not MUST_JOIN:
+        MUST_JOIN = None
+    elif MUST_JOIN.lstrip("-").isdigit():
+        MUST_JOIN = int(MUST_JOIN)
