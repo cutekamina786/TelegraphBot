@@ -22,9 +22,9 @@ if ENVIRONMENT:
         MUST_JOIN = MUST_JOIN.replace("@", "")
 else:
     # Fill the Values
-    API_ID = 0
-    API_HASH = ""
-    BOT_TOKEN = ""
-    DATABASE_URL = ""
-    MUST_JOIN = ""
-    OWNER_ID = 0
+    API_ID = 22518279
+    API_HASH = "61e5cc94bc5e6318643707054e54caf4"
+    BOT_TOKEN = "9142444560:AAH-aHNiYq6k9fbUl2QwtGj423EapFGB6wI"
+    DATABASE_URL = "postgresql://sobiya_user:gg5TOj5bev6HgphHWvtSGzozTba96bWJ@dpg-dcalea7lk1mc73an0ea0-a/sobiya"
+    MUST_JOIN = "teamnawaab"
+    OWNER_ID = 8909902924
