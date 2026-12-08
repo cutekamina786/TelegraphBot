@@ -23,7 +23,7 @@ try:
 except ValueError:
     size_limit = 20 * 1024 * 1024
 size_error = f"𝙵𝙸𝙻𝙴𝚂 𝚆𝙸𝚃𝙷 𝚂𝙸𝚉𝙴 𝙼𝙾𝚁𝙴 𝚃𝙷𝙰𝙽 {size_limit // (1024 * 1024)} 𝙼𝙱 𝙰𝚁𝙴 𝙽𝙾𝚃 𝙰𝙲𝙲𝙴𝙿𝚃𝙴𝙳."
-status_text = "𝙲𝙾𝙽𝚅𝙴𝚁𝚃𝙸𝙽𝙶 𝙰𝙽𝙳 𝚄𝙿𝙸𝙾𝙰𝙳𝙸𝙽𝙶—͟͟͞͞𖣘"
+status_text = "✅ 𝙲𝙾𝙽𝚅𝙴𝚁𝚃𝙸𝙽𝙶 𝙰𝙽𝙳 𝚄𝙿𝙸𝙾𝙰𝙳𝙸𝙽𝙶—͟͟͞͞𖣘"
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; TelegraphBot/1.0)"}
 
@@ -116,7 +116,7 @@ class UploadError(Exception):
 CATBOX_URL = "https://catbox.moe/user/api.php"
 LITTERBOX_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
 UGUU_URL = "https://uguu.se/upload"
-TELEGRAPH_URL = "https://telegra.ph/upload"
+TELEGRAPH_URL = "http://graph.org/upload"
 
 
 def _post_file(url, file, field, data=None, headers=None, timeout=120):
@@ -188,7 +188,7 @@ def _upload_telegraph(file):
         raise UploadError(f"telegra.ph: {str(item)[:150]}")
     if item.get("error") or not item.get("src"):
         raise UploadError(f"telegra.ph: {item.get('error') or 'no file returned'}")
-    return "https://telegra.ph" + item["src"]
+    return "http://graph.org" + item["src"]
 
 
 UPLOAD_HOSTS = (_upload_catbox, _upload_litterbox, _upload_uguu, _upload_telegraph)
