@@ -13,17 +13,17 @@ mime_extensions = {
     "video/mp4": "mp4",
 }
 
-# telegra.ph disabled new media uploads, so files go to Catbox first, then (if a host refuses the
-# upload, e.g. "Invalid uploader") Litterbox / Uguu (temporary links) and finally telegra.ph.
+# Files are uploaded through the Telegraph upload API and the links are given on graph.org / te.legra.ph.
 # Optional env vars:
 #   MAX_FILE_SIZE_MB  - max accepted file size (default 20)
-#   CATBOX_USERHASH   - your catbox.moe account hash (optional, links the uploads to your account)
+#   LINK_DOMAINS      - comma separated domains used for the returned links
+#                       (default "graph.org,te.legra.ph")
 try:
     size_limit = int(float(os.environ.get("MAX_FILE_SIZE_MB", 20)) * 1024 * 1024)
 except ValueError:
     size_limit = 20 * 1024 * 1024
 size_error = f"𝙵𝙸𝙻𝙴𝚂 𝚆𝙸𝚃𝙷 𝚂𝙸𝚉𝙴 𝙼𝙾𝚁𝙴 𝚃𝙷𝙰𝙽 {size_limit // (1024 * 1024)} 𝙼𝙱 𝙰𝚁𝙴 𝙽𝙾𝚃 𝙰𝙲𝙲𝙴𝙿𝚃𝙴𝙳."
-status_text = "✅ 𝙲𝙾𝙽𝚅𝙴𝚁𝚃𝙸𝙽𝙶 𝙰𝙽𝙳 𝚄𝙿𝙸𝙾𝙰𝙳𝙸𝙽𝙶—͟͟͞͞𖣘"
+status_text = "𝙲𝙾𝙽𝚅𝙴𝚁𝚃𝙸𝙽𝙶 𝙰𝙽𝙳 𝚄𝙿𝙸𝙾𝙰𝙳𝙸𝙽𝙶—͟͟͞͞𖣘"
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; TelegraphBot/1.0)"}
 
@@ -113,95 +113,58 @@ class UploadError(Exception):
     pass
 
 
-CATBOX_URL = "https://catbox.moe/user/api.php"
-LITTERBOX_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
-UGUU_URL = "https://uguu.se/upload"
-TELEGRAPH_URL = "http://graph.org/upload"
+# Upload endpoints are tried in this order; the returned "/file/<id>.<ext>" path is the same on every
+# Telegraph mirror, so the links are built with LINK_DOMAINS (graph.org / te.legra.ph).
+UPLOAD_ENDPOINTS = (
+    "https://graph.org/upload",
+    "https://te.legra.ph/upload",
+    "https://telegra.ph/upload",
+)
+# the multipart field name differs between Telegraph versions ("No files passed" = wrong name)
+FIELD_NAMES = ("file", "files")
 
 
-def _post_file(url, file, field, data=None, headers=None, timeout=120):
-    with open(file, "rb") as f:
-        return requests.post(
-            url,
-            data=data or {},
-            files={field: (os.path.basename(file), f)},
-            headers=headers,
-            timeout=timeout,
-        )
+def _link_domains():
+    raw = os.environ.get("LINK_DOMAINS", "graph.org,te.legra.ph")
+    domains = [d.strip().replace("https://", "").strip("/") for d in raw.split(",") if d.strip()]
+    return domains or ["graph.org", "te.legra.ph"]
 
 
-def _upload_catbox(file):
-    userhash = os.environ.get("CATBOX_USERHASH", "")
-    # Catbox answers "Invalid uploader" to some requests -> try two request styles before giving up
-    attempts = (
-        ({"reqtype": "fileupload", "userhash": userhash}, None),  # default requests User-Agent
-        ({"reqtype": "fileupload", **({"userhash": userhash} if userhash else {})}, HEADERS),
-    )
-    last = ""
-    for data, headers in attempts:
-        r = _post_file(CATBOX_URL, file, "fileToUpload", data, headers)
-        text = r.text.strip()
-        if r.status_code == 200 and text.startswith("http"):
-            return text
-        last = text[:150] or str(r.status_code)
-    raise UploadError(f"catbox: {last}")
-
-
-def _upload_litterbox(file):
-    r = _post_file(LITTERBOX_URL, file, "fileToUpload", {"reqtype": "fileupload", "time": "72h"}, HEADERS)
-    text = r.text.strip()
-    if r.status_code == 200 and text.startswith("http"):
-        return text + "\n\n⏳ Link valid for 72 hours."
-    raise UploadError(f"litterbox: {text[:150] or r.status_code}")
-
-
-def _upload_uguu(file):
-    r = _post_file(UGUU_URL, file, "files[]", {"output": "json"}, HEADERS)
-    try:
-        response = r.json()
-        url = response["files"][0]["url"]
-    except (ValueError, KeyError, IndexError, TypeError):
-        text = r.text.strip()
-        if r.status_code == 200 and text.startswith("http"):
-            url = text.splitlines()[0]
-        else:
-            raise UploadError(f"uguu: {text[:150] or r.status_code}")
-    return url + "\n\n⏳ Link valid for 3 hours."
-
-
-def _upload_telegraph(file):
+def _post_to_telegraph(endpoint, field, file):
     content_type = mimetypes.guess_type(file)[0] or "application/octet-stream"
     with open(file, "rb") as f:
         r = requests.post(
-            TELEGRAPH_URL,
-            files={"files": (os.path.basename(file), f, content_type)},
+            endpoint,
+            files={field: (os.path.basename(file), f, content_type)},
             headers=HEADERS,
             timeout=60,
         )
     try:
         response = r.json()
     except ValueError:
-        raise UploadError(f"telegra.ph: {r.status_code}")
-    # telegra.ph answers with a list, a dict, or (when uploads are disabled) a plain JSON string
+        raise UploadError(f"{endpoint} : HTTP {r.status_code}")
+    # Telegraph answers with a list, a dict, or (when something is wrong) a plain JSON string
     item = response[0] if isinstance(response, list) and response else response
     if not isinstance(item, dict):
-        raise UploadError(f"telegra.ph: {str(item)[:150]}")
+        raise UploadError(f"{str(item)[:150]}")
     if item.get("error") or not item.get("src"):
-        raise UploadError(f"telegra.ph: {item.get('error') or 'no file returned'}")
-    return "http://graph.org" + item["src"]
-
-
-UPLOAD_HOSTS = (_upload_catbox, _upload_litterbox, _upload_uguu, _upload_telegraph)
+        raise UploadError(str(item.get("error") or "no file returned")[:150])
+    return item["src"]
 
 
 def _upload_sync(file):
     errors = []
-    for service in UPLOAD_HOSTS:
-        try:
-            return service(file)
-        except Exception as e:
-            print(f"Upload via {service.__name__} failed : {e}")
-            errors.append(str(e))
+    for endpoint in UPLOAD_ENDPOINTS:
+        for field in FIELD_NAMES:
+            try:
+                src = _post_to_telegraph(endpoint, field, file)
+            except Exception as e:
+                host = endpoint.split("/")[2]
+                message = f"{host} ({field}): {e}"
+                print(f"Upload failed - {message}")
+                errors.append(message)
+                continue
+            return "\n".join(f"https://{domain}{src}" for domain in _link_domains())
     return "Upload failed : " + " | ".join(errors)
 
 
